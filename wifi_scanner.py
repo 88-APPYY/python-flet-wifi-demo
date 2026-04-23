@@ -3,9 +3,55 @@ import platform
 import re
 import os
 
-def _run(cmd):
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
+def _smart_decode(raw_bytes):
+    """智能解码字节，尝试多种编码方式
+    
+    尝试顺序: UTF-8 -> GBK/CP936 -> Latin-1 (兜底)
+    """
+    if raw_bytes is None:
+        return ""
+    
+    if isinstance(raw_bytes, str):
+        return raw_bytes
+        
+    encodings_to_try = [
+        'utf-8',
+        'gbk',
+        'cp936',
+        'utf-8-sig',
+        'latin-1',
+    ]
+    
+    for encoding in encodings_to_try:
+        try:
+            return raw_bytes.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    
+    return raw_bytes.decode('utf-8', errors='replace')
+
+
+def _run(cmd, text_mode=True):
+    """执行命令并返回结果
+    
+    Args:
+        cmd: 命令列表
+        text_mode: 是否返回文本（如果为 False，返回原始字节，用于后续智能解码）
+    """
+    if text_mode:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
+    else:
+        proc = subprocess.run(cmd, capture_output=True)
+        return proc.returncode, proc.stdout, proc.stderr
+
+
+def _run_windows(cmd):
+    """Windows 专用的命令执行，使用智能解码处理编码问题"""
+    rc, stdout_bytes, stderr_bytes = _run(cmd, text_mode=False)
+    stdout = _smart_decode(stdout_bytes)
+    stderr = _smart_decode(stderr_bytes)
+    return rc, stdout.strip() if stdout else "", stderr.strip() if stderr else ""
 
 def _mac_wifi_device():
     rc, out, err = _run(["/usr/sbin/networksetup", "-listallhardwareports"])
@@ -160,7 +206,9 @@ def scan_wifi_list():
                     )
                         
         elif system == "Windows":
-            output = subprocess.check_output(["netsh", "wlan", "show", "networks", "mode=bssid"], text=True, encoding='gbk')
+            rc, output, stderr = _run_windows(["netsh", "wlan", "show", "networks", "mode=bssid"])
+            if rc != 0:
+                return [], f"Wi-Fi 扫描失败：{stderr or 'netsh 返回非 0 状态码'}"
             
             current_ssid = ""
             current_security = ""
@@ -232,10 +280,11 @@ def get_wifi_password(ssid):
             return output.strip()
             
         elif system == "Windows":
-            output = subprocess.check_output(
-                ["netsh", "wlan", "show", "profile", f"name={ssid}", "key=clear"],
-                text=True, encoding='gbk'
+            rc, output, stderr = _run_windows(
+                ["netsh", "wlan", "show", "profile", f"name={ssid}", "key=clear"]
             )
+            if rc != 0:
+                return ""
             for line in output.split('\n'):
                 if "关键内容" in line or "Key Content" in line:
                     return line.split(":")[1].strip()
@@ -313,10 +362,9 @@ def get_connected_wifi():
                         return ssid if ssid else None
                         
         elif system == "Windows":
-            output = subprocess.check_output(
-                ["netsh", "wlan", "show", "interfaces"],
-                text=True, encoding='gbk'
-            )
+            rc, output, stderr = _run_windows(["netsh", "wlan", "show", "interfaces"])
+            if rc != 0:
+                return None
             current_ssid = None
             for line in output.split('\n'):
                 line = line.strip()
@@ -391,10 +439,9 @@ def get_ip_details(interface_name=None):
                             result["dns_servers"].append(line)
                             
         elif system == "Windows":
-            output = subprocess.check_output(
-                ["ipconfig", "/all"],
-                text=True, encoding='gbk'
-            )
+            rc, output, stderr = _run_windows(["ipconfig", "/all"])
+            if rc != 0:
+                return result
             
             lines = output.split('\n')
             in_wireless_section = False
