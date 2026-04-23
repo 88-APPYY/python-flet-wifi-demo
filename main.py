@@ -119,7 +119,7 @@ def main(page: ft.Page):
         
     get_password_btn = ft.ElevatedButton("查看已保存密码", visible=False, on_click=on_get_password)
 
-    qr_image_widget = ft.Image(visible=False, width=200, height=200, fit=ft.ImageFit.CONTAIN)
+    qr_image_widget = ft.Image(src="", visible=False, width=200, height=200, fit="contain")
     qr_ssid_text = ft.Text("", size=14)
     qr_password_text = ft.Text("", size=14)
     qr_content_text = ft.Text("", size=10, color=ft.Colors.GREY, selectable=True)
