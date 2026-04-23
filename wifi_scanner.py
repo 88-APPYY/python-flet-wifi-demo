@@ -283,8 +283,308 @@ def connect_wifi(ssid: str, password: str):
 
     return False, "不支持的系统"
 
+def get_connected_wifi():
+    """获取当前已连接的 Wi-Fi 网络 SSID"""
+    system = platform.system()
+    
+    try:
+        if system == "Darwin":
+            airport_candidates = [
+                "/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport",
+                "/System/Library/PrivateFrameworks/Apple80211.framework/Versions/A/Resources/airport",
+                "/System/Library/PrivateFrameworks/Apple80211.framework/Resources/airport",
+            ]
+            airport_cmd = next((p for p in airport_candidates if os.path.exists(p)), "")
+            if airport_cmd:
+                rc, out, err = _run([airport_cmd, "-I"])
+                if rc == 0 and out:
+                    for line in out.splitlines():
+                        line = line.strip()
+                        if line.startswith("SSID:"):
+                            ssid = line.split(":", 1)[1].strip()
+                            return ssid if ssid and ssid != "off" else None
+                            
+            device = _mac_wifi_device()
+            if device:
+                rc, out, err = _run(["/usr/sbin/networksetup", "-getairportnetwork", device])
+                if rc == 0 and out:
+                    if "Current Wi-Fi Network" in out:
+                        ssid = out.split(":", 1)[1].strip()
+                        return ssid if ssid else None
+                        
+        elif system == "Windows":
+            output = subprocess.check_output(
+                ["netsh", "wlan", "show", "interfaces"],
+                text=True, encoding='gbk'
+            )
+            current_ssid = None
+            for line in output.split('\n'):
+                line = line.strip()
+                if ("SSID" in line and "BSSID" not in line) or line.startswith("SSID"):
+                    if ":" in line:
+                        ssid = line.split(":", 1)[1].strip()
+                        if ssid:
+                            current_ssid = ssid
+            return current_ssid
+            
+        elif system == "Linux":
+            try:
+                output = subprocess.check_output(
+                    ["nmcli", "-t", "-f", "GENERAL.CONNECTION", "dev", "status"],
+                    text=True
+                )
+                for line in output.split('\n'):
+                    line = line.strip()
+                    if line and ":" in line:
+                        conn_name = line.split(":", 1)[1].strip()
+                        if conn_name and conn_name != "--":
+                            return conn_name
+            except:
+                pass
+                
+            try:
+                output = subprocess.check_output(["iwgetid", "-r"], text=True)
+                ssid = output.strip()
+                return ssid if ssid else None
+            except:
+                pass
+                
+    except Exception:
+        pass
+        
+    return None
+
+
+def get_ip_details(interface_name=None):
+    """获取 IP 详情：IP 地址、子网掩码、网关、DNS 服务器"""
+    system = platform.system()
+    result = {
+        "ip_address": "",
+        "subnet_mask": "",
+        "gateway": "",
+        "dns_servers": [],
+        "interface": ""
+    }
+    
+    try:
+        if system == "Darwin":
+            device = interface_name or _mac_wifi_device()
+            if device:
+                result["interface"] = device
+                
+                rc, out, err = _run(["/usr/sbin/networksetup", "-getinfo", device])
+                if rc == 0 and out:
+                    for line in out.splitlines():
+                        line = line.strip()
+                        if line.startswith("IP address:"):
+                            result["ip_address"] = line.split(":", 1)[1].strip()
+                        elif line.startswith("Subnet mask:"):
+                            result["subnet_mask"] = line.split(":", 1)[1].strip()
+                        elif line.startswith("Router:"):
+                            result["gateway"] = line.split(":", 1)[1].strip()
+                            
+                rc, out, err = _run(["/usr/sbin/networksetup", "-getdnsservers", device])
+                if rc == 0 and out:
+                    for line in out.splitlines():
+                        line = line.strip()
+                        if line and "there aren't any" not in line.lower() and ":" not in line:
+                            result["dns_servers"].append(line)
+                            
+        elif system == "Windows":
+            output = subprocess.check_output(
+                ["ipconfig", "/all"],
+                text=True, encoding='gbk'
+            )
+            
+            lines = output.split('\n')
+            in_wireless_section = False
+            current_interface = ""
+            
+            for i, line in enumerate(lines):
+                line = line.strip()
+                
+                if not line:
+                    continue
+                    
+                if ("无线局域网适配器" in line or "Wi-Fi" in line or "Wireless" in line) and ":" in line:
+                    in_wireless_section = True
+                    if ":" in line:
+                        current_interface = line.split(":")[0].strip()
+                    result["interface"] = current_interface
+                    continue
+                    
+                if in_wireless_section and line and not line.startswith(" ") and ":" in line:
+                    if ("以太网适配器" in line or "Ethernet" in line):
+                        in_wireless_section = False
+                        continue
+                        
+                if in_wireless_section:
+                    if ("IPv4 地址" in line or "IPv4 Address" in line) and "%" not in line:
+                        if ":" in line:
+                            ip = line.split(":", 1)[1].strip().replace("(首选)", "").replace("(Preferred)", "").strip()
+                            result["ip_address"] = ip
+                    elif ("子网掩码" in line or "Subnet Mask" in line):
+                        if ":" in line:
+                            mask = line.split(":", 1)[1].strip()
+                            result["subnet_mask"] = mask
+                    elif ("默认网关" in line or "Default Gateway" in line):
+                        if ":" in line:
+                            gw = line.split(":", 1)[1].strip()
+                            if gw and "%" not in gw:
+                                result["gateway"] = gw
+                    elif ("DNS 服务器" in line or "DNS Servers" in line):
+                        if ":" in line:
+                            dns = line.split(":", 1)[1].strip()
+                            if dns and "%" not in dns:
+                                result["dns_servers"].append(dns)
+                        j = i + 1
+                        while j < len(lines):
+                            next_line = lines[j].strip()
+                            if next_line and ":" not in next_line and "%" not in next_line:
+                                if next_line and next_line.replace(".", "").isdigit():
+                                    result["dns_servers"].append(next_line)
+                                j += 1
+                            else:
+                                break
+                                
+        elif system == "Linux":
+            try:
+                output = subprocess.check_output(
+                    ["nmcli", "-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "dev", "show"],
+                    text=True
+                )
+                for line in output.splitlines():
+                    line = line.strip()
+                    if line.startswith("IP4.ADDRESS"):
+                        parts = line.split(":", 1)
+                        if len(parts) > 1:
+                            addr_part = parts[1].strip()
+                            if "/" in addr_part:
+                                ip, prefix = addr_part.split("/", 1)
+                                result["ip_address"] = ip.strip()
+                    elif line.startswith("IP4.GATEWAY"):
+                        parts = line.split(":", 1)
+                        if len(parts) > 1:
+                            result["gateway"] = parts[1].strip()
+                    elif line.startswith("IP4.DNS"):
+                        parts = line.split(":", 1)
+                        if len(parts) > 1:
+                            dns_list = parts[1].strip().split()
+                            result["dns_servers"] = dns_list
+            except:
+                pass
+                
+            if not result["ip_address"]:
+                try:
+                    import socket
+                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    s.connect(("8.8.8.8", 80))
+                    result["ip_address"] = s.getsockname()[0]
+                    s.close()
+                except:
+                    pass
+                    
+    except Exception as e:
+        print(f"获取 IP 详情失败: {e}")
+        
+    return result
+
+
+def generate_wifi_qr_content(ssid, password, security="WPA"):
+    """生成 Wi-Fi 连接二维码的内容字符串
+    
+    格式: WIFI:T:<加密类型>;S:<SSID>;P:<密码>;H:<是否隐藏>;;
+    """
+    if not ssid:
+        return ""
+        
+    def escape_qr_value(value):
+        """转义 QR 码中的特殊字符: 反斜杠、分号、逗号、冒号"""
+        if not value:
+            return value
+        special_chars = ['\\', ';', ',', ':']
+        for char in special_chars:
+            value = value.replace(char, '\\' + char)
+        return value
+    
+    ssid_escaped = escape_qr_value(ssid)
+    password_escaped = escape_qr_value(password) if password else ""
+    
+    if not password or security == "Open":
+        security_type = "nopass"
+        password_part = ""
+    else:
+        security_type = "WPA"
+        password_part = f"P:{password_escaped};"
+        
+    qr_content = f"WIFI:T:{security_type};S:{ssid_escaped};{password_part};;"
+    return qr_content
+
+
+def generate_wifi_qr_image(ssid, password, security="WPA", output_path=None):
+    """生成 Wi-Fi 连接二维码图片
+    
+    Args:
+        ssid: Wi-Fi 名称
+        password: Wi-Fi 密码
+        security: 加密类型 (WPA, Open 等)
+        output_path: 输出图片路径，如果为 None 则返回 PIL Image 对象
+    
+    Returns:
+        如果 output_path 为 None，返回 PIL Image 对象
+        如果 output_path 指定，返回 (成功与否 (bool, error_message)
+    """
+    try:
+        import qrcode
+        from qrcode.image.pil import PilImage
+        
+        qr_content = generate_wifi_qr_content(ssid, password, security)
+        if not qr_content:
+            if output_path:
+                return False, "SSID 不能为空"
+            return None
+        
+        qr = qrcode.QRCode(
+            version=1,
+            error_correction=qrcode.constants.ERROR_CORRECT_L,
+            box_size=10,
+            border=4,
+        )
+        qr.add_data(qr_content)
+        qr.make(fit=True)
+        
+        img = qr.make_image(fill_color="black", back_color="white", image_factory=PilImage)
+        
+        if output_path:
+            img.save(output_path)
+            return True, ""
+        else:
+            return img
+            
+    except ImportError:
+        if output_path:
+            return False, "请先安装 qrcode 库: pip install qrcode[pil]"
+        return None
+    except Exception as e:
+        if output_path:
+            return False, f"生成二维码失败: {str(e)}"
+        return None
+
+
 if __name__ == "__main__":
     print("正在扫描 Wi-Fi...")
     wifis = get_wifi_list()
     for w in wifis:
         print(f"{w['ssid']} - {w['signal']}dBm - {w['security']}")
+        
+    print("\n当前已连接的 Wi-Fi:")
+    connected = get_connected_wifi()
+    print(connected if connected else "未连接")
+    
+    print("\nIP 详情:")
+    ip_details = get_ip_details()
+    print(f"接口: {ip_details['interface']}")
+    print(f"IP 地址: {ip_details['ip_address']}")
+    print(f"子网掩码: {ip_details['subnet_mask']}")
+    print(f"网关: {ip_details['gateway']}")
+    print(f"DNS 服务器: {', '.join(ip_details['dns_servers'])}")

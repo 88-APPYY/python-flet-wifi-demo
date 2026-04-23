@@ -1,5 +1,16 @@
 import flet as ft
-from wifi_scanner import scan_wifi_list, get_known_wifi_ssids, get_wifi_password, connect_wifi
+import tempfile
+import os
+from wifi_scanner import (
+    scan_wifi_list, 
+    get_known_wifi_ssids, 
+    get_wifi_password, 
+    connect_wifi,
+    get_connected_wifi,
+    get_ip_details,
+    generate_wifi_qr_image,
+    generate_wifi_qr_content
+)
 from db import init_db, get_all_passwords, save_password
 
 def main(page: ft.Page):
@@ -108,6 +119,139 @@ def main(page: ft.Page):
         
     get_password_btn = ft.ElevatedButton("查看已保存密码", visible=False, on_click=on_get_password)
 
+    qr_image_widget = ft.Image(visible=False, width=200, height=200, fit=ft.ImageFit.CONTAIN)
+    qr_ssid_text = ft.Text("", size=14)
+    qr_password_text = ft.Text("", size=14)
+    qr_content_text = ft.Text("", size=10, color=ft.Colors.GREY, selectable=True)
+
+    qr_dialog = ft.AlertDialog(
+        title=ft.Text("Wi-Fi 连接二维码"),
+        content=ft.Column(
+            [
+                qr_image_widget,
+                ft.Divider(),
+                qr_ssid_text,
+                qr_password_text,
+                ft.Container(height=10),
+                qr_content_text,
+            ],
+            tight=True,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        actions=[
+            ft.TextButton("关闭", on_click=lambda e: close_dialog(qr_dialog)),
+        ],
+        actions_alignment=ft.MainAxisAlignment.END,
+    )
+
+    ip_ip_text = ft.Text("", size=14)
+    ip_mask_text = ft.Text("", size=14)
+    ip_gateway_text = ft.Text("", size=14)
+    ip_dns_text = ft.Text("", size=14)
+    ip_interface_text = ft.Text("", size=14)
+
+    ip_dialog = ft.AlertDialog(
+        title=ft.Text("IP 详情"),
+        content=ft.Column(
+            [
+                ip_interface_text,
+                ip_ip_text,
+                ip_mask_text,
+                ip_gateway_text,
+                ip_dns_text,
+            ],
+            tight=True,
+            spacing=10,
+        ),
+        actions=[
+            ft.TextButton("关闭", on_click=lambda e: close_dialog(ip_dialog)),
+        ],
+        actions_alignment=ft.MainAxisAlignment.END,
+    )
+
+    def close_dialog(dlg):
+        dlg.open = False
+        page.update()
+
+    def show_qr_dialog(e):
+        ssid = selected_wifi.get("ssid", "")
+        if not ssid:
+            show_message("请先选择一个 Wi-Fi")
+            return
+
+        connected_ssid = get_connected_wifi()
+        if connected_ssid != ssid:
+            show_message("该功能仅对当前已连接的网络可用")
+            return
+
+        password = password_cache.get(ssid, "") or get_wifi_password(ssid)
+        security = selected_wifi.get("security", "WPA")
+
+        temp_dir = tempfile.gettempdir()
+        temp_path = os.path.join(temp_dir, f"wifi_qr_{ssid.replace('/', '_')}.png")
+
+        success, err = generate_wifi_qr_image(ssid, password, security, temp_path)
+        if not success:
+            show_message(err or "生成二维码失败")
+            return
+
+        qr_image_widget.src = temp_path
+        qr_image_widget.visible = True
+        qr_ssid_text.value = f"网络名称: {ssid}"
+        if password:
+            qr_password_text.value = f"密码: {password}"
+        else:
+            qr_password_text.value = "密码: (无密码/开放网络)"
+
+        qr_content = generate_wifi_qr_content(ssid, password, security)
+        qr_content_text.value = f"二维码内容: {qr_content}"
+
+        page.dialog = qr_dialog
+        qr_dialog.open = True
+        page.update()
+
+    def show_ip_dialog(e):
+        ssid = selected_wifi.get("ssid", "")
+        if not ssid:
+            show_message("请先选择一个 Wi-Fi")
+            return
+
+        connected_ssid = get_connected_wifi()
+        if connected_ssid != ssid:
+            show_message("该功能仅对当前已连接的网络可用")
+            return
+
+        ip_details = get_ip_details()
+
+        ip_interface_text.value = f"网络接口: {ip_details.get('interface', '-')}"
+        ip_ip_text.value = f"IP 地址: {ip_details.get('ip_address', '-')}"
+        ip_mask_text.value = f"子网掩码: {ip_details.get('subnet_mask', '-')}"
+        ip_gateway_text.value = f"网关: {ip_details.get('gateway', '-')}"
+
+        dns_servers = ip_details.get('dns_servers', [])
+        if dns_servers:
+            ip_dns_text.value = f"DNS 服务器: {', '.join(dns_servers)}"
+        else:
+            ip_dns_text.value = "DNS 服务器: -"
+
+        page.dialog = ip_dialog
+        ip_dialog.open = True
+        page.update()
+
+    generate_qr_btn = ft.ElevatedButton(
+        "生成连接二维码",
+        visible=False,
+        on_click=show_qr_dialog,
+        icon=ft.Icons.QR_CODE
+    )
+
+    view_ip_btn = ft.ElevatedButton(
+        "查看 IP 详情",
+        visible=False,
+        on_click=show_ip_dialog,
+        icon=ft.Icons.INFO
+    )
+
     details_column = ft.Column(
         controls=[
             detail_title,
@@ -119,7 +263,10 @@ def main(page: ft.Page):
             ft.Container(height=20),
             get_password_btn,
             password_input,
-            connect_btn
+            connect_btn,
+            ft.Container(height=10),
+            generate_qr_btn,
+            view_ip_btn,
         ],
         spacing=10,
     )
@@ -161,6 +308,16 @@ def main(page: ft.Page):
                 get_password_btn.visible = False
                 
         connect_btn.visible = True
+        
+        # 检查是否是当前已连接的网络，如果是则显示高级功能按钮
+        connected_ssid = get_connected_wifi()
+        if connected_ssid and connected_ssid == ssid:
+            generate_qr_btn.visible = True
+            view_ip_btn.visible = True
+        else:
+            generate_qr_btn.visible = False
+            view_ip_btn.visible = False
+            
         page.update()
         update_cached_list()
 
